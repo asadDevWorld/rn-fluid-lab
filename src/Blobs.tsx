@@ -146,23 +146,24 @@ export function Blobs() {
     },
   });
 
-  const add = useCallback(
-    (x: number, y: number) => {
-      if (blobs.value.length >= MAX) {
-        return;
-      }
-      blobs.value = [...blobs.value, { x, y, vx: 0, vy: 0, r: R }];
-      setCount(blobs.value.length);
+  const added = useCallback(
+    (n: number) => {
+      setCount(n);
       haptic();
     },
-    [blobs, haptic]
+    [haptic]
   );
 
+  // Add on the UI thread, where the frame callback also writes the list, so the two never race.
   const doubleTap = useTapGesture({
     numberOfTaps: 2,
     onDeactivate: (e) => {
       'worklet';
-      runOnJS(add)(e.x, e.y);
+      if (blobs.value.length >= MAX) {
+        return;
+      }
+      blobs.value = [...blobs.value, { x: e.x, y: e.y, vx: 0, vy: 0, r: R }];
+      runOnJS(added)(blobs.value.length);
     },
   });
 
