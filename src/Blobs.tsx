@@ -1,15 +1,22 @@
-import { useCallback, useState } from 'react';
-import { Dimensions, StyleSheet, Text, View } from 'react-native';
-import * as Haptics from 'expo-haptics';
+import { useState } from 'react';
+import { useWindowDimensions, View } from 'react-native';
 import { Canvas, Circle } from '@shopify/react-native-skia';
-import { GestureDetector, useExclusiveGestures, usePanGesture, useTapGesture } from 'react-native-gesture-handler';
-import { runOnJS, useDerivedValue, useFrameCallback, useSharedValue } from 'react-native-reanimated';
+import {
+  GestureDetector,
+  useExclusiveGestures,
+  usePanGesture,
+  useTapGesture,
+} from 'react-native-gesture-handler';
+import {
+  useDerivedValue,
+  useFrameCallback,
+  useSharedValue,
+} from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import { Goo } from './Goo';
+import { useStableCallback } from './useStableCallback';
 
-const { width: W } = Dimensions.get('window');
-const H = 480;
-const MAX = 10;
-const R = 34;
+const DEFAULT_COLORS = ['#F97316', '#EC4899', '#8B5CF6'];
 
 interface Blob {
   x: number;
@@ -19,22 +26,74 @@ interface Blob {
   r: number;
 }
 
-function seed(n: number): Blob[] {
+/** `merge`: two blobs crossed the merge distance. `add`: a double tap added a blob. */
+export type BlobFieldHapticEvent = 'merge' | 'add';
+
+export interface BlobFieldProps {
+  /** Number of blobs on mount. Default 6. */
+  count?: number;
+  /** Most blobs a double tap can add up to. Default 10. */
+  max?: number;
+  /** Base blob radius; seeded blobs vary from 0.8x to 1.3x. Default 34. */
+  radius?: number;
+  /** Gradient colours clipped by the goo. Default `['#F97316', '#EC4899', '#8B5CF6']`. */
+  colors?: string[];
+  /** Blur radius of the goo filter; larger merges blobs from further apart. Default 14. */
+  blur?: number;
+  /** Width of the field. Default the window width. */
+  width?: number;
+  /** Height of the field. Default 480. */
+  height?: number;
+  /** Called after a double tap adds a blob, with the new count. */
+  onAdd?: (count: number) => void;
+  /** Called on haptic moments; wire it to your haptics library. */
+  haptics?: (event: BlobFieldHapticEvent) => void;
+}
+
+function seed(n: number, W: number, H: number, R: number): Blob[] {
   const list: Blob[] = [];
   for (let i = 0; i < n; i++) {
-    list.push({ x: 60 + Math.random() * (W - 120), y: 60 + Math.random() * (H - 120), vx: 0, vy: 0, r: R * (0.8 + Math.random() * 0.5) });
+    list.push({
+      x: 60 + Math.random() * (W - 120),
+      y: 60 + Math.random() * (H - 120),
+      vx: 0,
+      vy: 0,
+      r: R * (0.8 + Math.random() * 0.5),
+    });
   }
   return list;
 }
 
-export function Blobs() {
-  const blobs = useSharedValue<Blob[]>(seed(6));
+/**
+ * A field of blobs with spring physics. Drag one and the others are pulled along and merge into
+ * it; release and they spring apart. Double tap adds a blob.
+ */
+export function BlobField({
+  count = 6,
+  max = 10,
+  radius = 34,
+  colors = DEFAULT_COLORS,
+  blur = 14,
+  width,
+  height = 480,
+  onAdd,
+  haptics,
+}: BlobFieldProps) {
+  const window = useWindowDimensions();
+  const W = width ?? window.width;
+  const H = height;
+  const R = radius;
+  const MAX = max;
+
+  const emitAdd = useStableCallback(onAdd);
+  const emitHaptic = useStableCallback(haptics);
+
+  // Seed once, at the size on mount.
+  const [initial] = useState(() => seed(Math.min(count, MAX), W, H, R));
+  const blobs = useSharedValue<Blob[]>(initial);
   const held = useSharedValue(-1);
   const finger = useSharedValue({ x: 0, y: 0 });
   const merged = useSharedValue(0);
-  const [count, setCount] = useState(6);
-
-  const haptic = useCallback(() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined), []);
 
   useFrameCallback((frame) => {
     const dt = Math.min(0.032, (frame.timeSincePreviousFrame ?? 16) / 1000);
@@ -103,7 +162,7 @@ export function Blobs() {
       }
     }
     if (merges > merged.value) {
-      runOnJS(haptic)();
+      scheduleOnRN(emitHaptic, 'merge');
     }
     merged.value = merges;
     blobs.value = list;
@@ -146,14 +205,6 @@ export function Blobs() {
     },
   });
 
-  const added = useCallback(
-    (n: number) => {
-      setCount(n);
-      haptic();
-    },
-    [haptic]
-  );
-
   // Add on the UI thread, where the frame callback also writes the list, so the two never race.
   const doubleTap = useTapGesture({
     numberOfTaps: 2,
@@ -163,7 +214,8 @@ export function Blobs() {
         return;
       }
       blobs.value = [...blobs.value, { x: e.x, y: e.y, vx: 0, vy: 0, r: R }];
-      runOnJS(added)(blobs.value.length);
+      scheduleOnRN(emitAdd, blobs.value.length);
+      scheduleOnRN(emitHaptic, 'add');
     },
   });
 
@@ -171,31 +223,29 @@ export function Blobs() {
   const circles = useDerivedValue(() => blobs.value);
 
   return (
-    <View style={styles.root}>
-      <Text style={styles.hint}>{`Drag a blob, the others follow. Double tap to add one. ${count} / ${MAX}`}</Text>
-      <GestureDetector gesture={gesture}>
-        <View style={{ width: W, height: H }}>
-          <Canvas style={{ width: W, height: H }}>
-            <Goo width={W} height={H} colors={['#F97316', '#EC4899', '#8B5CF6']} blur={14}>
-              {Array.from({ length: MAX }, (_, i) => (
-                <BlobCircle key={i} index={i} circles={circles} />
-              ))}
-            </Goo>
-          </Canvas>
-        </View>
-      </GestureDetector>
-    </View>
+    <GestureDetector gesture={gesture}>
+      <View style={{ width: W, height: H }}>
+        <Canvas style={{ width: W, height: H }}>
+          <Goo width={W} height={H} colors={colors} blur={blur}>
+            {Array.from({ length: MAX }, (_, i) => (
+              <BlobCircle key={i} index={i} circles={circles} />
+            ))}
+          </Goo>
+        </Canvas>
+      </View>
+    </GestureDetector>
   );
 }
 
-function BlobCircle({ index, circles }: { index: number; circles: { value: Blob[] } }) {
+function BlobCircle({
+  index,
+  circles,
+}: {
+  index: number;
+  circles: { value: Blob[] };
+}) {
   const cx = useDerivedValue(() => circles.value[index]?.x ?? -100);
   const cy = useDerivedValue(() => circles.value[index]?.y ?? -100);
   const r = useDerivedValue(() => circles.value[index]?.r ?? 0);
   return <Circle cx={cx} cy={cy} r={r} color="#000" />;
 }
-
-const styles = StyleSheet.create({
-  root: { flex: 1 },
-  hint: { color: '#9AA0AB', fontSize: 13, paddingHorizontal: 24, marginBottom: 8 },
-});
