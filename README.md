@@ -2,7 +2,9 @@
 
 Three gooey interactions for React Native, drawn with Skia and animated on the UI thread. **Blobs**: six blobs with spring physics float in a box; drag one and the others are pulled along and merge into it, release and they spring apart; double tap to add more. **Goo slider**: a slider whose droplet thumb stretches when you drag fast and leaves a trail of drops that merge back. **Balance**: a two-sided slider where one blob weighs the sides and the labels grow with their share.
 
-_Demo video coming soon._
+https://github.com/user-attachments/assets/REPLACE-WITH-UPLOADED-DEMO
+
+_Demo recorded on the iOS Simulator: [docs/demo.mp4](docs/demo.mp4)._
 
 ## Run it
 
